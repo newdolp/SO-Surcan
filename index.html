@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SO Surcan</title>
+<title>Stok Opname</title>
 <style>
   :root {
     --bg: #f5f6f4; --card: #ffffff; --fg: #1d2421; --muted: #66706b;
@@ -233,12 +233,27 @@
 
       <div class="row" style="margin-top:10px">
         <div>
-          <label for="revSearch">Cari / scan kode</label>
-          <input id="revSearch" type="search" autocomplete="off" placeholder="Kode, nama, atau rak (Enter untuk membuka)">
+          <label for="revSearch">Cari / scan kode barang</label>
+          <input id="revSearch" type="search" autocomplete="off" placeholder="Kode atau nama barang (Enter untuk membuka)">
         </div>
-        <div class="small">
+        <div>
+          <label for="revRakSearch">Cari nomor rak</label>
+          <input id="revRakSearch" type="search" autocomplete="off" autocapitalize="characters" placeholder="Contoh: 71">
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div>
+          <label for="revSelFilter">Selisih</label>
+          <select id="revSelFilter" aria-label="Filter selisih">
+            <option value="semua">Semua</option>
+            <option value="minus">Selisih Minus</option>
+            <option value="plus">Selisih Plus</option>
+            <option value="sesuai">Sesuai</option>
+          </select>
+        </div>
+        <div>
           <label for="revFilter">Tampil</label>
-          <select id="revFilter" aria-label="Filter daftar">
+          <select id="revFilter" aria-label="Filter status">
             <option value="belum">Belum selesai</option>
             <option value="semua">Semua</option>
           </select>
@@ -885,6 +900,9 @@
   var revFocusKey = '';
 
   function revKey(code, rak) { return key(code) + '|' + key(rak || ''); }
+  // pencarian rak terpisah dari pencarian kode: hanya mencocokkan nomor rak (sebagian teks)
+  function revRakQuery() { return key($('revRakSearch').value); }
+  function rakMatch(r, rq) { return !rq || key(r.rak).indexOf(rq) > -1; }
   function rp(n) { n = Math.round(n); return (n < 0 ? '-' : (n > 0 ? '+' : '')) + 'Rp ' + fmt(Math.abs(n)); }
   function isMine(r) { return !rev.locked && r.status === 'Sedang dihitung' && !!petugas && key(r.by) === key(petugas); }
   function isLockedByOther(r) { return r.status === 'Sedang dihitung' && !!r.by && key(r.by) !== key(petugas); }
@@ -982,13 +1000,20 @@
       return;
     }
 
-    var q = key($('revSearch').value);
+    var q = key($('revSearch').value);          // kode atau nama barang saja
+    var rq = revRakQuery();                     // nomor rak saja
     var onlyOpen = $('revFilter').value === 'belum';
+    var selF = $('revSelFilter').value;
+    $('revSelFilter').disabled = !rev.sel;
+    if (!rev.sel) selF = 'semua';
     var shown = groups.filter(function (g) {
       if (onlyOpen && g.done === g.total) return false;
-      if (!q) return true;
-      return key(g.code).indexOf(q) > -1 || key(g.name).indexOf(q) > -1 ||
-        g.rows.some(function (r) { return key(r.rak).indexOf(q) > -1; });
+      if (selF === 'minus' && !(g.sel && g.sel.selisih < 0)) return false;
+      if (selF === 'plus' && !(g.sel && g.sel.selisih > 0)) return false;
+      if (selF === 'sesuai' && !(!g.sel || g.sel.selisih === 0)) return false;
+      if (q && key(g.code).indexOf(q) < 0 && key(g.name).indexOf(q) < 0) return false;
+      if (rq && !g.rows.some(function (r) { return rakMatch(r, rq); })) return false;
+      return true;
     });
 
     $('revEmpty').hidden = shown.length > 0;
@@ -1025,7 +1050,7 @@
         var l = document.createElement('span'); l.textContent = sec.title;
         var r = document.createElement('small'); r.className = sec.cls;
         r.textContent = sec.t
-          ? sec.t.n + ' barang · ' + rp(sec.t.v)
+          ? sec.t.n + ' barang · ' + rp(sec.t.v) + (sec.arr.length !== sec.t.n ? ' · tampil ' + sec.arr.length : '')
           : sec.arr.length + ' barang';
         hd.appendChild(l); hd.appendChild(r);
         list.appendChild(hd);
@@ -1076,7 +1101,14 @@
       box.appendChild(sl);
     }
 
-    g.rows.forEach(function (r) { box.appendChild(revLineEl(r)); });
+    var rq = revRakQuery();
+    var lines = g.rows.filter(function (r) { return rakMatch(r, rq); });
+    if (rq && lines.length < g.rows.length) {
+      var fh = document.createElement('div'); fh.className = 'm';
+      fh.textContent = 'Menampilkan ' + lines.length + ' dari ' + g.rows.length + ' rak (sesuai pencarian rak)';
+      box.appendChild(fh);
+    }
+    lines.forEach(function (r) { box.appendChild(revLineEl(r)); });
     box.appendChild(revAddEl(g));
     return box;
   }
@@ -1313,10 +1345,22 @@
       toast(c + ' tidak ada di daftar revisi.', 'err');
       return;
     }
+    var rq = revRakQuery();
+    var inRak = g.rows.filter(function (r) { return rakMatch(r, rq); });
+    if (rq && !inRak.length) {
+      // barang ada di daftar, tapi bukan di rak yang sedang dicari: lepas filter rak agar barang terlihat
+      $('revRakSearch').value = '';
+      rq = '';
+      inRak = g.rows;
+      toast(c + ' tidak ada di rak yang dicari. Filter rak dikosongkan.', 'new');
+    }
     $('revSearch').value = c;
     $('revFilter').value = 'semua';
+    $('revSelFilter').value = 'semua';
     renderRev();
-    if (!rev.locked && g.rows.length === 1 && g.rows[0].status === 'Belum') { revClaim(g.rows[0]); return; }
+    // satu-satunya rak yang cocok dan belum dihitung: langsung buka isiannya
+    var only = inRak.length === 1 && inRak[0].status === 'Belum' && (rq || g.rows.length === 1);
+    if (!rev.locked && only) { revClaim(inRak[0]); return; }
     beep(true);
     toast(g.rows.length > 1
       ? 'Barang ada di ' + g.rows.length + ' rak. Tekan Hitung pada rak yang sedang Anda datangi.'
@@ -1324,6 +1368,8 @@
   }
 
   $('revSearch').addEventListener('input', renderRev);
+  $('revRakSearch').addEventListener('input', renderRev);
+  $('revSelFilter').addEventListener('change', renderRev);
   $('revSearch').addEventListener('keydown', function (ev) {
     if (ev.key !== 'Enter') return;
     ev.preventDefault();
